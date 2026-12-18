@@ -64,6 +64,7 @@
 <footer>
   <p id="msg">Chargement…</p>
   <button id="reset" type="button">Vider la grille</button>
+  <span id="ver" style="float:right;line-height:26px">v1.0.2</span>
   <button id="demo" type="button" hidden>Simuler</button>
 </footer>
 
@@ -225,19 +226,69 @@
     act(3, col, row, ev.address)
   }
 
+  // Mode secours : si Excel refuse les événements, on compare la feuille active
+  // à intervalles réguliers et on signale les cellules qui ont changé.
+  const snapshots = new Map()   // nom de feuille -> Map("col,row" -> formule)
+  async function poll() {
+    await Excel.run(async ctx => {
+      const ws = ctx.workbook.worksheets.getActiveWorksheet()
+      const used = ws.getUsedRangeOrNullObject(true)
+      ws.load('name'); used.load('address,cellCount'); await ctx.sync()
+      const now = new Map()
+      if (!used.isNullObject && used.cellCount <= 20000) {
+        used.load('formulas,valueTypes'); await ctx.sync()
+        const [c0, r0] = parseAddr(used.address)
+        used.formulas.forEach((line, r) => line.forEach((f, c) => {
+          if (f !== '' && f !== null) now.set(`${c0 + c},${r0 + r}`, [f, used.valueTypes[r][c]])
+        }))
+      }
+      const before = snapshots.get(ws.name)
+      snapshots.set(ws.name, now)
+      if (!before) return
+      let n = 0
+      for (const [k, v] of now) {
+        const b = before.get(k)
+        if (b && b[0] === v[0]) continue
+        const [col, row] = k.split(',').map(Number)
+        act(classify([[v[0]]], [[v[1]]]), col, row, `${ws.name}!${colName(col)}${row + 1}`)
+        if (++n >= 12) break
+      }
+      for (const k of before.keys()) {
+        if (n >= 12) break
+        if (!now.has(k)) { const [col, row] = k.split(',').map(Number); act(1, col, row, `${ws.name}!${colName(col)}${row + 1}`); n++ }
+      }
+    })
+  }
+
   async function startExcel() {
     applyTheme()
     try { Office.context.document.addHandlerAsync(Office.EventType.OfficeThemeChanged, applyTheme) } catch (_) {}
-    if (!Office.context.requirements.isSetSupported('ExcelApi', '1.9')) {
-      $('msg').textContent = 'Cette version d’Excel est trop ancienne pour suivre les modifications (ExcelApi 1.9 requis).'
-      return
+    const problems = []
+    let events = false
+    if (Office.context.requirements.isSetSupported('ExcelApi', '1.9')) {
+      try {
+        await Excel.run(async ctx => { ctx.workbook.worksheets.onChanged.add(onChanged); await ctx.sync() })
+        events = true
+      } catch (e) { problems.push('modifications : ' + e.message) }
+      try {
+        await Excel.run(async ctx => { ctx.workbook.worksheets.onFormatChanged.add(onFormat); await ctx.sync() })
+      } catch (e) { problems.push('mise en forme : ' + e.message) }
+    } else {
+      problems.push('ExcelApi 1.9 absent')
     }
-    await Excel.run(async ctx => {
-      ctx.workbook.worksheets.onChanged.add(onChanged)
-      try { ctx.workbook.worksheets.onFormatChanged.add(onFormat) } catch (_) {}
-      await ctx.sync()
-    })
-    $('msg').textContent = 'Le volet suit les modifications du classeur. Il n’écrit rien dedans. « Terminé » s’affiche après 6 s sans modification.'
+    if (events) {
+      $('msg').textContent = 'Le volet suit les modifications du classeur, sans rien y écrire. « Terminé » s’affiche après 6 s sans modification.'
+    } else {
+      try {
+        await poll()
+        setInterval(() => poll().catch(() => {}), 1500)
+        $('msg').textContent = 'Mode secours : le volet vérifie la feuille active toutes les 1,5 s (les mises en forme ne sont pas détectées).'
+      } catch (e) {
+        problems.push('lecture : ' + e.message)
+        $('msg').textContent = 'Le volet ne peut pas lire le classeur.'
+      }
+    }
+    if (problems.length) $('msg').textContent += ' Détail : ' + problems.join(' · ')
   }
 
   // ---- Aperçu hors d'Excel ----
