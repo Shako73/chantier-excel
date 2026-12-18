@@ -16,7 +16,9 @@ de A à L et la ligne de 1 à 8. La légende affiche l'adresse réelle, par exem
 `Feuil1!C14`. Au bout de 6 secondes sans modification, les curseurs s'arrêtent et
 affichent « Terminé ».
 
-Le volet **lit** les modifications, mais n'écrit jamais rien dans le classeur. Il suit
+Le volet **lit** les modifications, mais n'écrit jamais rien dans le classeur. Le
+manifeste demande l'autorisation « lecture et écriture », car Excel l'exige pour suivre
+les modifications. Le code ne fait que lire. Il suit
 le thème d'Office, clair ou sombre.
 
 ## Limites
