@@ -21,6 +21,21 @@ manifeste demande l'autorisation « lecture et écriture », car Excel l'exige p
 les modifications. Le code ne fait que lire. Il suit
 le thème d'Office, clair ou sombre.
 
+## Curseurs sur la feuille (option)
+
+Cochez **Curseurs sur la feuille** dans le volet : pour chaque cellule créée, une petite
+étiquette de couleur (« ↖ Formules »…) glisse sur la feuille jusqu'à la cellule, puis
+disparaît. Ce sont de vraies formes Excel, nommées `MC_…`, posées puis supprimées :
+
+- l'animation avance par petits sauts, car chaque déplacement passe par Excel ;
+- si vous enregistrez ou si Excel plante pendant l'animation, des formes peuvent rester :
+  le bouton **Retirer les curseurs** les supprime, et le volet fait aussi le ménage à
+  chaque ouverture ;
+- l'historique d'annulation (Ctrl+Z) peut en être perturbé ;
+- Claude peut voir ces formes s'il lit la feuille.
+
+L'option est désactivée par défaut. Coupez-la quand vous travaillez pour de vrai.
+
 ## Limites
 
 - Seules les modifications sont visibles. Une lecture ou une réflexion de Claude ne fait

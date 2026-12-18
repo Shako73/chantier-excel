@@ -61,6 +61,8 @@
            border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
   button:hover { border-color: var(--muted); }
   #msg { color: var(--muted); }
+  .opt { display: flex; align-items: center; gap: 6px; color: var(--fg); margin: 4px 0 6px; cursor: pointer; }
+  #shapeMsg { font-size: 11px; }
 </style>
 </head>
 <body>
@@ -76,9 +78,12 @@
 <div class="legend" id="legend"></div>
 <footer>
   <p id="msg">Chargement…</p>
+  <label class="opt"><input type="checkbox" id="shapes"> Curseurs sur la feuille</label>
+  <p id="shapeMsg"></p>
   <button id="reset" type="button">Vider la grille</button>
+  <button id="clean" type="button" hidden>Retirer les curseurs</button>
   <button id="demo" type="button" hidden>Simuler</button>
-  <span id="ver" style="float:right;line-height:26px">v1.1.0</span>
+  <span id="ver" style="float:right;line-height:26px">v1.2.0</span>
 </footer>
 
 <script>
@@ -148,7 +153,8 @@
   const place = (el, [px, py], ms) => { el.style.transitionDuration = ms + 'ms'; el.style.transform = `translate(${px}px, ${py}px)` }
 
   // Une cellule créée par Claude (ou par vous) : on la met en file.
-  function work(crew, col, row, where) {
+  function work(crew, col, row, where, sheet) {
+    queueShape(crew, col, row, sheet)
     pending.push({ crew, x: col % COLS, y: row % ROWS, where })
     if (pending.length > 400) pending.splice(0, pending.length - 400)
     total++; perCrew[crew]++; lastWhere[crew] = where; lastAction = Date.now()
@@ -259,7 +265,7 @@
         const ws = ctx.workbook.worksheets.getItem(ev.worksheetId)
         const range = ws.getRange(ev.address)
         range.load('cellCount,rowCount,columnCount'); ws.load('name'); await ctx.sync()
-        if (range.cellCount > 2000) { work(1, c0, r0, label(ws.name, c0, r0)); return }
+        if (range.cellCount > 2000) { work(1, c0, r0, label(ws.name, c0, r0), ev.worksheetId); return }
         range.load('formulas,valueTypes'); await ctx.sync()
         const jobs = []
         range.formulas.forEach((line, r) => line.forEach((f, c) => {
@@ -267,10 +273,10 @@
           if (empty && range.cellCount > 1) return
           jobs.push([crewOf(f, range.valueTypes[r][c]), c0 + c, r0 + r])
         }))
-        for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r))
+        for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r), ev.worksheetId)
       })
     } catch (_) {
-      work(1, c0, r0, ev.address)
+      work(1, c0, r0, ev.address, ev.worksheetId)
     }
   }
 
@@ -281,7 +287,7 @@
         const range = ctx.workbook.worksheets.getItem(ev.worksheetId).getRange(ev.address)
         range.load('rowCount,columnCount'); await ctx.sync()
         const rows = Math.min(range.rowCount, ROWS), cols = Math.min(range.columnCount, COLS)
-        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) work(3, c0 + c, r0 + r, ev.address)
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) work(3, c0 + c, r0 + r, ev.address, ev.worksheetId)
       })
     } catch (_) { work(3, c0, r0, ev.address) }
   }
@@ -311,8 +317,87 @@
       }
       for (const k of before.keys()) if (!cur.has(k)) { const [c, r] = k.split(',').map(Number); jobs.push([1, c, r]) }
       jobs.sort((a, b) => a[2] - b[2] || a[1] - b[1])
-      for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r))
+      for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r), ws.name)
     })
+  }
+
+  // ---- Curseurs sur la feuille : de vraies zones de texte, posées puis supprimées ----
+  const HEX = ['#5B8DEF', '#3FAE8C', '#D9A13B', '#B07CD8']
+  const PREFIX = 'MC_'
+  let shapesOn = false, shapesReady = false, animating = false, shapeSeq = 0
+  const sheetJobs = []
+  const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+  function queueShape(crew, col, row, sheet) {
+    if (!shapesOn || sheet === undefined) return
+    sheetJobs.push({ crew, col, row, sheet })
+    if (sheetJobs.length > 60) sheetJobs.splice(0, sheetJobs.length - 60)
+    if (!animating) animate()
+  }
+
+  async function animate() {
+    animating = true
+    try {
+      while (shapesOn && sheetJobs.length) await animateBatch(sheetJobs.splice(0, 8))
+    } catch (e) {
+      setShapes(false)
+      $('shapeMsg').textContent = 'Excel a refusé les formes : ' + e.message
+      cleanupShapes().catch(() => {})
+    } finally { animating = false }
+  }
+
+  async function animateBatch(batch) {
+    await Excel.run(async ctx => {
+      const items = batch.map(j => {
+        const ws = ctx.workbook.worksheets.getItem(j.sheet)
+        const cell = ws.getCell(j.row, j.col); cell.load('left,top')
+        return { j, ws, cell }
+      })
+      await ctx.sync()
+      for (const it of items) {
+        it.tx = it.cell.left + 6; it.ty = it.cell.top + 5
+        it.sx = Math.max(0, it.tx - 70); it.sy = Math.max(0, it.ty - 45)
+        const tb = it.ws.shapes.addTextBox('↖ ' + CREWS[it.j.crew].label)
+        tb.name = PREFIX + (++shapeSeq)
+        tb.left = it.sx; tb.top = it.sy; tb.width = it.j.crew === 3 ? 86 : 66; tb.height = 15
+        tb.fill.setSolidColor(HEX[it.j.crew])
+        tb.lineFormat.visible = false
+        const tf = tb.textFrame
+        tf.leftMargin = 3; tf.rightMargin = 3; tf.topMargin = 1; tf.bottomMargin = 1
+        tf.textRange.font.color = '#FFFFFF'; tf.textRange.font.size = 8; tf.textRange.font.bold = true
+        it.shape = tb
+      }
+      await ctx.sync()
+      for (let k = 1; k <= 5; k++) {
+        const t = k / 5, e = t * (2 - t)
+        for (const it of items) { it.shape.left = it.sx + (it.tx - it.sx) * e; it.shape.top = it.sy + (it.ty - it.sy) * e }
+        await ctx.sync(); await sleep(50)
+      }
+      await sleep(450)
+      for (const it of items) it.shape.delete()
+      await ctx.sync()
+    })
+  }
+
+  // Supprime toutes les formes du volet restées dans le classeur (plantage, enregistrement…).
+  async function cleanupShapes() {
+    await Excel.run(async ctx => {
+      const wss = ctx.workbook.worksheets; wss.load('items/name'); await ctx.sync()
+      const all = wss.items.map(ws => { ws.shapes.load('items/name'); return ws.shapes })
+      await ctx.sync()
+      let n = 0
+      all.forEach(c => c.items.forEach(sh => { if (sh.name.startsWith(PREFIX)) { sh.delete(); n++ } }))
+      await ctx.sync()
+      return n
+    })
+  }
+
+  function setShapes(on) {
+    shapesOn = on && shapesReady
+    $('shapes').checked = shapesOn
+    try { localStorage.setItem('mc-shapes', shapesOn ? '1' : '0') } catch (_) {}
+    $('shapeMsg').textContent = shapesOn ? 'Des formes sont posées puis retirées sur la feuille. Coupez l’option pour travailler normalement.' : ''
+    if (!shapesOn) sheetJobs.length = 0
   }
 
   async function startExcel() {
@@ -344,12 +429,27 @@
       }
     }
     if (problems.length) $('msg').title = problems.join(' · ')
+    if (Office.context.requirements.isSetSupported('ExcelApi', '1.9')) {
+      shapesReady = true
+      $('clean').hidden = false
+      $('clean').onclick = () => cleanupShapes().then(() => { $('shapeMsg').textContent = 'Curseurs retirés de la feuille.' })
+        .catch(e => { $('shapeMsg').textContent = 'Erreur : ' + e.message })
+      $('shapes').onchange = e => setShapes(e.target.checked)
+      cleanupShapes().catch(() => {})
+      let saved = false; try { saved = localStorage.getItem('mc-shapes') === '1' } catch (_) {}
+      setShapes(saved)
+    } else {
+      $('shapes').disabled = true
+      $('shapeMsg').textContent = 'Formes indisponibles dans cette version d’Excel.'
+    }
   }
 
   // ---- Aperçu hors d'Excel : Claude « construit » un petit tableau ----
   function startDemo() {
     applyTheme()
     $('msg').textContent = 'Aperçu hors d’Excel : ouvrez ce volet depuis Excel pour suivre votre classeur.'
+    $('shapes').disabled = true
+    $('shapeMsg').textContent = 'Les curseurs sur la feuille ne fonctionnent que dans Excel.'
     const btn = $('demo'); btn.hidden = false
     btn.onclick = () => {
       const steps = []

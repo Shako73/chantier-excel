@@ -5,7 +5,7 @@
            xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
            xsi:type="TaskPaneApp">
   <Id>2083a0e1-26b4-47d6-9b94-2aa463c4d1ab</Id>
-  <Version>1.1.0.0</Version>
+  <Version>1.2.0.0</Version>
   <ProviderName>Mode chantier</ProviderName>
   <DefaultLocale>fr-FR</DefaultLocale>
   <DisplayName DefaultValue="Mode chantier"/>
@@ -20,7 +20,7 @@
     <Host Name="Workbook"/>
   </Hosts>
   <DefaultSettings>
-    <SourceLocation DefaultValue="__BASE__/taskpane.html?v=110"/>
+    <SourceLocation DefaultValue="__BASE__/taskpane.html?v=120"/>
   </DefaultSettings>
   <Permissions>ReadWriteDocument</Permissions>
   <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
@@ -67,7 +67,7 @@
       </bt:Images>
       <bt:Urls>
         <bt:Url id="Commands.Url" DefaultValue="__BASE__/commands.html"/>
-        <bt:Url id="Taskpane.Url" DefaultValue="__BASE__/taskpane.html?v=110"/>
+        <bt:Url id="Taskpane.Url" DefaultValue="__BASE__/taskpane.html?v=120"/>
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="Group.Label" DefaultValue="Chantier"/>
