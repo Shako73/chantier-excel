@@ -46,6 +46,23 @@ complément**, puis choisissez `manifest.xml`.
 3. Quittez puis relancez Excel. Ouvrez un classeur, puis **Insertion → Mes compléments**
    (la petite flèche) : « Mode chantier » apparaît dans la liste.
 
+### Windows, si « Charger mon complément » n'existe pas
+
+Ouvrez **PowerShell** (touche Windows, tapez `powershell`, puis Entrée), collez cette
+ligne et appuyez sur Entrée :
+
+```powershell
+irm https://raw.githubusercontent.com/Shako73/chantier-excel/main/installer-windows.ps1 | iex
+```
+
+Elle télécharge `manifest.xml` dans `%LOCALAPPDATA%\ModeChantier` et indique son
+emplacement à Office, pour votre compte Windows uniquement. Fermez complètement Excel,
+puis rouvrez-le. Pour désinstaller :
+
+```powershell
+irm https://raw.githubusercontent.com/Shako73/chantier-excel/main/desinstaller-windows.ps1 | iex
+```
+
 ### Windows (dossier partagé)
 
 1. Créez un dossier, par exemple `C:\Complements`, et mettez-y `manifest.xml`.
