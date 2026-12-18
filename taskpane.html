@@ -26,7 +26,7 @@
   #status.done { color: var(--ok); }
   #count { color: var(--muted); font-size: 12px; }
 
-  .board { position: relative; }
+  .board { position: relative; overflow: hidden; }
   .grid { display: grid; grid-template-columns: 18px repeat(12, 1fr); gap: 2px; user-select: none; }
   .hdr { color: var(--muted); font-size: 10px; text-align: center; line-height: 14px; }
   .rh { color: var(--muted); font-size: 9.5px; text-align: right; padding-right: 4px; line-height: 14px; }
@@ -78,12 +78,12 @@
 <div class="legend" id="legend"></div>
 <footer>
   <p id="msg">Chargement…</p>
-  <label class="opt"><input type="checkbox" id="shapes"> Curseurs sur la feuille</label>
+  <label class="opt"><input type="checkbox" id="shapes"> Animer sur la feuille</label>
   <p id="shapeMsg"></p>
   <button id="reset" type="button">Vider la grille</button>
-  <button id="clean" type="button" hidden>Retirer les curseurs</button>
+  <button id="clean" type="button" hidden>Tout rétablir</button>
   <button id="demo" type="button" hidden>Simuler</button>
-  <span id="ver" style="float:right;line-height:26px">v1.2.0</span>
+  <span id="ver" style="float:right;line-height:26px">v1.3.0</span>
 </footer>
 
 <script>
@@ -153,8 +153,8 @@
   const place = (el, [px, py], ms) => { el.style.transitionDuration = ms + 'ms'; el.style.transform = `translate(${px}px, ${py}px)` }
 
   // Une cellule créée par Claude (ou par vous) : on la met en file.
-  function work(crew, col, row, where, sheet) {
-    queueShape(crew, col, row, sheet)
+  function work(crew, col, row, where, sheet, orig) {
+    queueShape(crew, col, row, sheet, orig)
     pending.push({ crew, x: col % COLS, y: row % ROWS, where })
     if (pending.length > 400) pending.splice(0, pending.length - 400)
     total++; perCrew[crew]++; lastWhere[crew] = where; lastAction = Date.now()
@@ -257,37 +257,63 @@
   }
   const label = (sheet, c, r) => `${sheet}!${colName(c)}${r + 1}`
 
-  // Événement « modifié » : une cellule ou tout un bloc. On crée un curseur par cellule.
+  // Ce que le volet a lui-même touché récemment, pour ignorer ses propres événements.
+  const selfTouched = new Map()
+  const touch = (sheet, addr) => selfTouched.set(sheet + '|' + addr, Date.now() + 3000)
+  const isSelf = (sheet, addr) => (selfTouched.get(sheet + '|' + addr) || 0) > Date.now()
+  let formatQuietUntil = 0
+  const HIDE = ';;;'          // format d'affichage qui masque le contenu sans le modifier
+  const MAX_REVEAL = 150
+
+  // Événement « modifié » : une cellule ou tout un bloc. Avec l'animation sur la
+  // feuille, le bloc est masqué aussitôt puis révélé case par case par les curseurs.
   async function onChanged(ev) {
+    if (isSelf(ev.worksheetId, ev.address)) return
     const [c0, r0] = parseAddr(ev.address)
     try {
       await Excel.run(async ctx => {
         const ws = ctx.workbook.worksheets.getItem(ev.worksheetId)
         const range = ws.getRange(ev.address)
-        range.load('cellCount,rowCount,columnCount'); ws.load('name'); await ctx.sync()
-        if (range.cellCount > 2000) { work(1, c0, r0, label(ws.name, c0, r0), ev.worksheetId); return }
-        range.load('formulas,valueTypes'); await ctx.sync()
+        range.load('cellCount'); ws.load('name'); await ctx.sync()
+        if (range.cellCount > 2000) { work(1, c0, r0, label(ws.name, c0, r0)); return }
+        range.load('formulas,valueTypes,numberFormat'); await ctx.sync()
         const jobs = []
         range.formulas.forEach((line, r) => line.forEach((f, c) => {
           const empty = f === '' || f === null
-          if (empty && range.cellCount > 1) return
-          jobs.push([crewOf(f, range.valueTypes[r][c]), c0 + c, r0 + r])
+          if (empty) return
+          jobs.push({ crew: crewOf(f, range.valueTypes[r][c]), c: c0 + c, r: r0 + r, fmt: range.numberFormat[r][c] })
         }))
-        for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r), ev.worksheetId)
+        if (!jobs.length) { work(1, c0, r0, label(ws.name, c0, r0)); return }
+        const reveal = shapesOn && jobs.length <= MAX_REVEAL
+        if (reveal) {
+          for (const j of jobs) if (j.fmt !== HIDE) {
+            ws.getCell(j.r, j.c).numberFormat = [[HIDE]]
+            touch(ev.worksheetId, colName(j.c) + (j.r + 1))
+            hidden.set(hkey(ev.worksheetId, j.c, j.r), { sheet: ev.worksheetId, col: j.c, row: j.r, orig: j.fmt, at: Date.now() })
+          }
+          touch(ev.worksheetId, ev.address); formatQuietUntil = Date.now() + 3000
+          await ctx.sync()
+          saveHidden()
+        }
+        for (const j of jobs.slice(0, 300)) {
+          work(j.crew, j.c, j.r, label(ws.name, j.c, j.r), reveal ? ev.worksheetId : undefined, reveal && j.fmt !== HIDE ? j.fmt : undefined)
+        }
       })
     } catch (_) {
-      work(1, c0, r0, ev.address, ev.worksheetId)
+      work(1, c0, r0, ev.address)
     }
   }
 
+  // Mise en forme : quelques curseurs dans le volet seulement, et jamais pour nos propres changements.
   async function onFormat(ev) {
+    if (Date.now() < formatQuietUntil || isSelf(ev.worksheetId, ev.address)) return
     const [c0, r0] = parseAddr(ev.address)
     try {
       await Excel.run(async ctx => {
         const range = ctx.workbook.worksheets.getItem(ev.worksheetId).getRange(ev.address)
         range.load('rowCount,columnCount'); await ctx.sync()
-        const rows = Math.min(range.rowCount, ROWS), cols = Math.min(range.columnCount, COLS)
-        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) work(3, c0 + c, r0 + r, ev.address, ev.worksheetId)
+        const n = Math.min(4, range.rowCount * range.columnCount)
+        for (let i = 0; i < n; i++) work(3, c0 + (i % range.columnCount), r0 + Math.floor(i / range.columnCount), ev.address)
       })
     } catch (_) { work(3, c0, r0, ev.address) }
   }
@@ -321,63 +347,110 @@
     })
   }
 
-  // ---- Curseurs sur la feuille : de vraies zones de texte, posées puis supprimées ----
+  // ---- Animation sur la feuille : curseurs (zones de texte) et révélation des cellules ----
   const HEX = ['#5B8DEF', '#3FAE8C', '#D9A13B', '#B07CD8']
   const PREFIX = 'MC_'
   let shapesOn = false, shapesReady = false, animating = false, shapeSeq = 0
   const sheetJobs = []
+  const hidden = new Map()      // cellules masquées en attente de leur curseur
+  const inFlight = new Set()
+  const hkey = (sheet, c, r) => `${sheet}|${c},${r}`
   const sleep = ms => new Promise(r => setTimeout(r, ms))
+  function saveHidden() { try { localStorage.setItem('mc-hidden', JSON.stringify([...hidden.values()])) } catch (_) {} }
 
-  function queueShape(crew, col, row, sheet) {
+  function queueShape(crew, col, row, sheet, orig) {
     if (!shapesOn || sheet === undefined) return
-    sheetJobs.push({ crew, col, row, sheet })
-    if (sheetJobs.length > 60) sheetJobs.splice(0, sheetJobs.length - 60)
+    sheetJobs.push({ crew, col, row, sheet, orig })
+    if (sheetJobs.length > MAX_REVEAL) restoreCells(sheetJobs.splice(0, sheetJobs.length - MAX_REVEAL)).catch(() => {})
     if (!animating) animate()
   }
 
   async function animate() {
     animating = true
     try {
-      while (shapesOn && sheetJobs.length) await animateBatch(sheetJobs.splice(0, 8))
+      while (shapesOn && sheetJobs.length) await animateBatch(sheetJobs.splice(0, 12))
     } catch (e) {
-      setShapes(false)
-      $('shapeMsg').textContent = 'Excel a refusé les formes : ' + e.message
+      $('shapeMsg').textContent = 'Excel a refusé l’animation : ' + e.message
+      setShapes(false, true)
       cleanupShapes().catch(() => {})
     } finally { animating = false }
   }
 
   async function animateBatch(batch) {
-    await Excel.run(async ctx => {
-      const items = batch.map(j => {
-        const ws = ctx.workbook.worksheets.getItem(j.sheet)
-        const cell = ws.getCell(j.row, j.col); cell.load('left,top')
-        return { j, ws, cell }
+    batch.forEach(j => inFlight.add(hkey(j.sheet, j.col, j.row)))
+    try {
+      await Excel.run(async ctx => {
+        const items = batch.map(j => {
+          const ws = ctx.workbook.worksheets.getItem(j.sheet)
+          const cell = ws.getCell(j.row, j.col); cell.load('left,top')
+          return { j, ws, cell }
+        })
+        await ctx.sync()
+        for (const it of items) {
+          it.tx = it.cell.left + 6; it.ty = it.cell.top + 5
+          it.sx = Math.max(0, it.tx - 80); it.sy = Math.max(0, it.ty - 50)
+          const tb = it.ws.shapes.addTextBox('↖ ' + CREWS[it.j.crew].label)
+          tb.name = PREFIX + (++shapeSeq)
+          tb.left = it.sx; tb.top = it.sy; tb.width = it.j.crew === 3 ? 86 : 66; tb.height = 15
+          tb.fill.setSolidColor(HEX[it.j.crew])
+          tb.lineFormat.visible = false
+          const tf = tb.textFrame
+          tf.leftMargin = 3; tf.rightMargin = 3; tf.topMargin = 1; tf.bottomMargin = 1
+          tf.textRange.font.color = '#FFFFFF'; tf.textRange.font.size = 8; tf.textRange.font.bold = true
+          it.shape = tb
+        }
+        await ctx.sync()
+        for (let k = 1; k <= 4; k++) {
+          const t = k / 4, e = t * (2 - t)
+          for (const it of items) { it.shape.left = it.sx + (it.tx - it.sx) * e; it.shape.top = it.sy + (it.ty - it.sy) * e }
+          await ctx.sync(); await sleep(40)
+        }
+        // Arrivée : la cellule révèle son contenu, sauf si Claude a changé son format entre-temps.
+        const toShow = items.filter(it => it.j.orig !== undefined)
+        toShow.forEach(it => it.cell.load('numberFormat'))
+        await ctx.sync()
+        for (const it of toShow) {
+          if (it.cell.numberFormat[0][0] === HIDE) {
+            it.cell.numberFormat = [[it.j.orig]]
+            touch(it.j.sheet, colName(it.j.col) + (it.j.row + 1))
+          }
+          hidden.delete(hkey(it.j.sheet, it.j.col, it.j.row))
+        }
+        formatQuietUntil = Math.max(formatQuietUntil, Date.now() + 1500)
+        await ctx.sync()
+        saveHidden()
+        await sleep(300)
+        for (const it of items) it.shape.delete()
+        await ctx.sync()
       })
+    } finally {
+      batch.forEach(j => inFlight.delete(hkey(j.sheet, j.col, j.row)))
+    }
+  }
+
+  // Remet le format d'origine des cellules encore masquées (sécurité, arrêt, plantage précédent).
+  async function restoreCells(list) {
+    list = list.filter(j => j.orig !== undefined)
+    if (!list.length) return
+    await Excel.run(async ctx => {
+      const cells = list.map(j => { const c = ctx.workbook.worksheets.getItem(j.sheet).getCell(j.row, j.col); c.load('numberFormat'); return [j, c] })
       await ctx.sync()
-      for (const it of items) {
-        it.tx = it.cell.left + 6; it.ty = it.cell.top + 5
-        it.sx = Math.max(0, it.tx - 70); it.sy = Math.max(0, it.ty - 45)
-        const tb = it.ws.shapes.addTextBox('↖ ' + CREWS[it.j.crew].label)
-        tb.name = PREFIX + (++shapeSeq)
-        tb.left = it.sx; tb.top = it.sy; tb.width = it.j.crew === 3 ? 86 : 66; tb.height = 15
-        tb.fill.setSolidColor(HEX[it.j.crew])
-        tb.lineFormat.visible = false
-        const tf = tb.textFrame
-        tf.leftMargin = 3; tf.rightMargin = 3; tf.topMargin = 1; tf.bottomMargin = 1
-        tf.textRange.font.color = '#FFFFFF'; tf.textRange.font.size = 8; tf.textRange.font.bold = true
-        it.shape = tb
+      for (const [j, c] of cells) {
+        if (c.numberFormat[0][0] === HIDE) { c.numberFormat = [[j.orig]]; touch(j.sheet, colName(j.col) + (j.row + 1)) }
+        hidden.delete(hkey(j.sheet, j.col, j.row))
       }
-      await ctx.sync()
-      for (let k = 1; k <= 5; k++) {
-        const t = k / 5, e = t * (2 - t)
-        for (const it of items) { it.shape.left = it.sx + (it.tx - it.sx) * e; it.shape.top = it.sy + (it.ty - it.sy) * e }
-        await ctx.sync(); await sleep(50)
-      }
-      await sleep(450)
-      for (const it of items) it.shape.delete()
+      formatQuietUntil = Math.max(formatQuietUntil, Date.now() + 1500)
       await ctx.sync()
     })
+    saveHidden()
   }
+  const restoreAll = () => restoreCells([...hidden.values()])
+
+  // Aucune cellule ne reste masquée plus de 10 secondes.
+  setInterval(() => {
+    const old = [...hidden.values()].filter(h => Date.now() - h.at > 10000 && !inFlight.has(hkey(h.sheet, h.col, h.row)))
+    if (old.length) restoreCells(old).catch(() => {})
+  }, 2000)
 
   // Supprime toutes les formes du volet restées dans le classeur (plantage, enregistrement…).
   async function cleanupShapes() {
@@ -385,19 +458,18 @@
       const wss = ctx.workbook.worksheets; wss.load('items/name'); await ctx.sync()
       const all = wss.items.map(ws => { ws.shapes.load('items/name'); return ws.shapes })
       await ctx.sync()
-      let n = 0
-      all.forEach(c => c.items.forEach(sh => { if (sh.name.startsWith(PREFIX)) { sh.delete(); n++ } }))
+      all.forEach(c => c.items.forEach(sh => { if (sh.name.startsWith(PREFIX)) sh.delete() }))
       await ctx.sync()
-      return n
     })
   }
 
-  function setShapes(on) {
+  function setShapes(on, keepMsg) {
     shapesOn = on && shapesReady
     $('shapes').checked = shapesOn
     try { localStorage.setItem('mc-shapes', shapesOn ? '1' : '0') } catch (_) {}
-    $('shapeMsg').textContent = shapesOn ? 'Des formes sont posées puis retirées sur la feuille. Coupez l’option pour travailler normalement.' : ''
-    if (!shapesOn) sheetJobs.length = 0
+    if (!keepMsg) $('shapeMsg').textContent = shapesOn
+      ? 'Les cellules créées sont masquées un instant puis révélées par les curseurs, sur la feuille.' : ''
+    if (!shapesOn) { sheetJobs.length = 0; restoreAll().catch(() => {}) }
   }
 
   async function startExcel() {
@@ -417,7 +489,7 @@
       problems.push('ExcelApi 1.9 absent')
     }
     if (events) {
-      $('msg').textContent = 'Chaque cellule créée fait venir un petit curseur. Le volet n’écrit rien dans le classeur.'
+      $('msg').textContent = 'Le volet suit les cellules que Claude crée.'
     } else {
       try {
         await poll()
@@ -432,11 +504,14 @@
     if (Office.context.requirements.isSetSupported('ExcelApi', '1.9')) {
       shapesReady = true
       $('clean').hidden = false
-      $('clean').onclick = () => cleanupShapes().then(() => { $('shapeMsg').textContent = 'Curseurs retirés de la feuille.' })
+      $('clean').onclick = () => Promise.all([restoreAll(), cleanupShapes()])
+        .then(() => { $('shapeMsg').textContent = 'Tout est rétabli : curseurs retirés, cellules affichées.' })
         .catch(e => { $('shapeMsg').textContent = 'Erreur : ' + e.message })
       $('shapes').onchange = e => setShapes(e.target.checked)
+      try { JSON.parse(localStorage.getItem('mc-hidden') || '[]').forEach(h => hidden.set(hkey(h.sheet, h.col, h.row), h)) } catch (_) {}
+      restoreAll().catch(() => {})
       cleanupShapes().catch(() => {})
-      let saved = false; try { saved = localStorage.getItem('mc-shapes') === '1' } catch (_) {}
+      let saved = true; try { saved = localStorage.getItem('mc-shapes') !== '0' } catch (_) {}
       setShapes(saved)
     } else {
       $('shapes').disabled = true
