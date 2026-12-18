@@ -97,3 +97,4 @@ Une fois installé, le bouton **Mode chantier** apparaît dans l'onglet **Accuei
 ## Aperçu sans Excel
 
 Ouvrez `taskpane.html` dans un navigateur, puis cliquez sur **Simuler**.
+
