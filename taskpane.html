@@ -82,8 +82,10 @@
   <p id="shapeMsg"></p>
   <button id="reset" type="button">Vider la grille</button>
   <button id="clean" type="button" hidden>Tout rétablir</button>
+  <button id="test" type="button" hidden>Tester sur la feuille</button>
+  <p id="sheetStats" style="margin-top:6px"></p>
   <button id="demo" type="button" hidden>Simuler</button>
-  <span id="ver" style="float:right;line-height:26px">v1.3.0</span>
+  <span id="ver" style="float:right;line-height:26px">v1.3.1</span>
 </footer>
 
 <script>
@@ -263,7 +265,7 @@
   const isSelf = (sheet, addr) => (selfTouched.get(sheet + '|' + addr) || 0) > Date.now()
   let formatQuietUntil = 0
   const HIDE = ';;;'          // format d'affichage qui masque le contenu sans le modifier
-  const MAX_REVEAL = 150
+  const MAX_REVEAL = 400
 
   // Événement « modifié » : une cellule ou tout un bloc. Avec l'animation sur la
   // feuille, le bloc est masqué aussitôt puis révélé case par case par les curseurs.
@@ -352,6 +354,11 @@
   const PREFIX = 'MC_'
   let shapesOn = false, shapesReady = false, animating = false, shapeSeq = 0
   const sheetJobs = []
+  const stats = { placed: 0, revealed: 0, err: '' }
+  setInterval(() => {
+    if (!shapesReady) return
+    $('sheetStats').textContent = `Sur la feuille : ${stats.placed} curseur${stats.placed > 1 ? 's' : ''} posé${stats.placed > 1 ? 's' : ''}, ${stats.revealed} cellule${stats.revealed > 1 ? 's' : ''} révélée${stats.revealed > 1 ? 's' : ''}` + (shapesOn ? '' : ' (animation coupée)') + (stats.err ? ' · Erreur : ' + stats.err : '')
+  }, 500)
   const hidden = new Map()      // cellules masquées en attente de leur curseur
   const inFlight = new Set()
   const hkey = (sheet, c, r) => `${sheet}|${c},${r}`
@@ -370,6 +377,7 @@
     try {
       while (shapesOn && sheetJobs.length) await animateBatch(sheetJobs.splice(0, 12))
     } catch (e) {
+      stats.err = e.message
       $('shapeMsg').textContent = 'Excel a refusé l’animation : ' + e.message
       setShapes(false, true)
       cleanupShapes().catch(() => {})
@@ -390,7 +398,7 @@
           it.tx = it.cell.left + 6; it.ty = it.cell.top + 5
           it.sx = Math.max(0, it.tx - 80); it.sy = Math.max(0, it.ty - 50)
           const tb = it.ws.shapes.addTextBox('↖ ' + CREWS[it.j.crew].label)
-          tb.name = PREFIX + (++shapeSeq)
+          tb.name = PREFIX + (++shapeSeq); stats.placed++
           tb.left = it.sx; tb.top = it.sy; tb.width = it.j.crew === 3 ? 86 : 66; tb.height = 15
           tb.fill.setSolidColor(HEX[it.j.crew])
           tb.lineFormat.visible = false
@@ -414,6 +422,7 @@
             it.cell.numberFormat = [[it.j.orig]]
             touch(it.j.sheet, colName(it.j.col) + (it.j.row + 1))
           }
+          stats.revealed++
           hidden.delete(hkey(it.j.sheet, it.j.col, it.j.row))
         }
         formatQuietUntil = Math.max(formatQuietUntil, Date.now() + 1500)
@@ -466,7 +475,7 @@
   function setShapes(on, keepMsg) {
     shapesOn = on && shapesReady
     $('shapes').checked = shapesOn
-    try { localStorage.setItem('mc-shapes', shapesOn ? '1' : '0') } catch (_) {}
+    try { localStorage.setItem('mc-anim', shapesOn ? '1' : '0') } catch (_) {}
     if (!keepMsg) $('shapeMsg').textContent = shapesOn
       ? 'Les cellules créées sont masquées un instant puis révélées par les curseurs, sur la feuille.' : ''
     if (!shapesOn) { sheetJobs.length = 0; restoreAll().catch(() => {}) }
@@ -504,6 +513,18 @@
     if (Office.context.requirements.isSetSupported('ExcelApi', '1.9')) {
       shapesReady = true
       $('clean').hidden = false
+      $('test').hidden = false
+      $('test').onclick = async () => {
+        if (!shapesOn) setShapes(true)
+        try {
+          await Excel.run(async ctx => {
+            const ws = ctx.workbook.worksheets.getActiveWorksheet(); ws.load('id')
+            const sel = ctx.workbook.getSelectedRange(); sel.load('columnIndex,rowIndex')
+            await ctx.sync()
+            for (let i = 0; i < 4; i++) queueShape(i, sel.columnIndex + i, sel.rowIndex, ws.id)
+          })
+        } catch (e) { stats.err = e.message }
+      }
       $('clean').onclick = () => Promise.all([restoreAll(), cleanupShapes()])
         .then(() => { $('shapeMsg').textContent = 'Tout est rétabli : curseurs retirés, cellules affichées.' })
         .catch(e => { $('shapeMsg').textContent = 'Erreur : ' + e.message })
@@ -511,7 +532,7 @@
       try { JSON.parse(localStorage.getItem('mc-hidden') || '[]').forEach(h => hidden.set(hkey(h.sheet, h.col, h.row), h)) } catch (_) {}
       restoreAll().catch(() => {})
       cleanupShapes().catch(() => {})
-      let saved = true; try { saved = localStorage.getItem('mc-shapes') !== '0' } catch (_) {}
+      let saved = true; try { saved = localStorage.getItem('mc-anim') !== '0' } catch (_) {}
       setShapes(saved)
     } else {
       $('shapes').disabled = true
