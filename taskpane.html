@@ -19,28 +19,39 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--fg); }
-  body { font: 13px/1.4 "Segoe UI", -apple-system, system-ui, sans-serif; padding: 14px; }
-  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  body { font: 13px/1.4 "Segoe UI", -apple-system, system-ui, sans-serif; padding: 14px; overflow-x: hidden; }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
   h1 { font-size: 15px; font-weight: 600; margin: 0; }
-  #status { font-weight: 600; }
+  #status { font-weight: 600; margin-bottom: 10px; }
   #status.done { color: var(--ok); }
   #count { color: var(--muted); font-size: 12px; }
+
+  .board { position: relative; }
   .grid { display: grid; grid-template-columns: 18px repeat(12, 1fr); gap: 2px; user-select: none; }
   .hdr { color: var(--muted); font-size: 10px; text-align: center; line-height: 14px; }
-  .rh { color: var(--muted); font-size: 10px; text-align: right; padding-right: 4px; line-height: 18px; }
-  .cell { height: 18px; border-radius: 2px; background: var(--cell); position: relative;
-          transition: background-color .6s ease; }
-  .cur { position: absolute; inset: -2px; border-radius: 3px; display: flex; align-items: center;
-         justify-content: center; color: #fff; font-size: 10px; font-weight: 700;
-         box-shadow: 0 0 0 1px var(--bg); z-index: 2; transition: transform .15s ease; }
-  .cur.busy { transform: scale(1.12); }
+  .rh { color: var(--muted); font-size: 9.5px; text-align: right; padding-right: 4px; line-height: 14px; }
+  .cell { height: 14px; border-radius: 2px; background: var(--cell); transition: background-color .8s ease; }
+  .cell.pop { animation: pop .35s ease-out; }
+  @keyframes pop { 0% { transform: scale(.4); } 70% { transform: scale(1.15); } 100% { transform: scale(1); } }
+
+  /* Les petits curseurs : une flèche et son étiquette, qui glissent vers leur case. */
+  .layer { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+  .mini { position: absolute; left: 0; top: 0; will-change: transform, opacity;
+          transition-property: transform, opacity; transition-timing-function: cubic-bezier(.45,.05,.25,1); }
+  .mini svg { display: block; width: 12px; height: 14px; filter: drop-shadow(0 1px 1px rgba(0,0,0,.35)); }
+  .mini .tag { position: absolute; left: 10px; top: 11px; padding: 0 5px; border-radius: 3px;
+               color: #fff; font-size: 9.5px; font-weight: 600; line-height: 14px; white-space: nowrap; }
+  .mini.flip .tag { left: auto; right: 4px; }
+  .mini.parked .tag { font-size: 10px; }
+  .mini.gone { opacity: 0; }
+
   .legend { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
   .row { display: flex; align-items: center; gap: 8px; }
   .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
   .name { font-weight: 600; }
-  .pos { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .num { color: var(--muted); font-variant-numeric: tabular-nums; }
   .state { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right;
-           max-width: 50%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+           max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .state.busy { color: var(--fg); }
   .state.done { color: var(--ok); font-weight: 600; }
   footer { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line);
@@ -55,43 +66,45 @@
 <body>
 <header>
   <h1>Mode chantier</h1>
-  <span id="count">0 action</span>
+  <span id="count">0 cellule</span>
 </header>
 <div id="status">En attente</div>
-<div style="height:10px"></div>
-<div class="grid" id="grid"></div>
+<div class="board" id="board">
+  <div class="grid" id="grid"></div>
+  <div class="layer" id="layer"></div>
+</div>
 <div class="legend" id="legend"></div>
 <footer>
   <p id="msg">Chargement…</p>
   <button id="reset" type="button">Vider la grille</button>
-  <span id="ver" style="float:right;line-height:26px">v1.0.2</span>
   <button id="demo" type="button" hidden>Simuler</button>
+  <span id="ver" style="float:right;line-height:26px">v1.1.0</span>
 </footer>
 
 <script>
 (() => {
   'use strict'
-  const COLS = 12, ROWS = 8, TICK = 140, IDLE_DONE_MS = 6000, FRESH_MS = 3500
+  const COLS = 12, ROWS = 20           // la mini-grille reproduit A1:L20 ; au-delà, on replie
+  const IDLE_DONE_MS = 6000, FRESH_MS = 4000
+  const LAUNCH_EVERY = 70, MAX_FLYING = 40
   const CREWS = [
-    { label: 'Formules',      short: 'F', job: 'formule' },
-    { label: 'Données',       short: 'D', job: 'valeurs' },
-    { label: 'Libellés',      short: 'L', job: 'texte' },
-    { label: 'Mise en forme', short: 'M', job: 'format' },
+    { label: 'Formules',      job: 'formule' },
+    { label: 'Données',       job: 'valeurs' },
+    { label: 'Libellés',      job: 'texte' },
+    { label: 'Mise en forme', job: 'format' },
   ]
-  const START = [[1, 1], [COLS - 2, 1], [1, ROWS - 2], [COLS - 2, ROWS - 2]]
+  // D'où partent les curseurs de chaque équipe : un coin de la grille.
+  const HOME = [[-0.5, -1], [COLS + 0.5, -1], [-0.5, ROWS + 1], [COLS + 0.5, ROWS + 1]]
 
   const $ = id => document.getElementById(id)
-  const grid = $('grid'), legend = $('legend')
-  const cells = []           // cells[y][x] -> element
-  const lit = new Map()      // "x,y" -> { crew, at }
-  let cursors, phase = 'idle', actions = 0, lastAction = 0
+  const grid = $('grid'), layer = $('layer'), legend = $('legend')
+  const cells = []
+  const lit = new Map()                // "x,y" -> { crew, at }
+  const pending = []                   // cellules à créer : { crew, x, y, where }
+  let flying = 0, phase = 'idle', total = 0, lastAction = 0
+  let perCrew = [0, 0, 0, 0], lastWhere = ['', '', '', ''], parked = [null, null, null, null]
 
-  function resetState() {
-    cursors = START.map(([x, y]) => ({ x, y, queue: [], where: '', busy: false }))
-    lit.clear(); actions = 0; phase = 'idle'
-  }
-
-  // ---- Construction de la grille ----
+  // ---- Grille ----
   grid.appendChild(document.createElement('div'))
   for (let x = 0; x < COLS; x++) {
     const h = document.createElement('div'); h.className = 'hdr'
@@ -108,65 +121,107 @@
   const legendRows = CREWS.map((crew, i) => {
     const row = document.createElement('div'); row.className = 'row'
     row.innerHTML = `<span class="sw" style="background:var(--c${i})"></span>
-      <span class="name"></span><span class="pos"></span><span class="state"></span>`
+      <span class="name"></span><span class="num"></span><span class="state"></span>`
     row.querySelector('.name').textContent = crew.label
     legend.appendChild(row)
-    return { pos: row.querySelector('.pos'), state: row.querySelector('.state') }
+    return { num: row.querySelector('.num'), state: row.querySelector('.state') }
   })
 
-  // ---- Logique des curseurs ----
   const colName = n => { let s = ''; n++; while (n) { n--; s = String.fromCharCode(65 + n % 26) + s; n = Math.floor(n / 26) } return s }
 
-  // Une action d'Excel : l'équipe `crew` va vers la case qui reflète l'adresse
-  // réelle (colonne et ligne repliées sur la mini-grille).
-  function act(crew, col, row, where) {
-    const c = cursors[crew]
-    c.queue.push([col % COLS, row % ROWS]); if (c.queue.length > 8) c.queue.shift()
-    c.where = where
-    actions++; lastAction = Date.now()
-    if (phase !== 'work') { phase = 'work' }
+  // Position (en px, dans le plateau) d'un point de la grille, en coordonnées de cases.
+  function pointOf(x, y) {
+    const a = cells[0][0], b = cells[ROWS - 1][COLS - 1]
+    const w = (b.offsetLeft - a.offsetLeft) / (COLS - 1), h = (b.offsetTop - a.offsetTop) / (ROWS - 1)
+    return [a.offsetLeft + x * w + a.offsetWidth * 0.55, a.offsetTop + y * h + a.offsetHeight * 0.5]
   }
 
-  function tick() {
+  function makeCursor(crew, label) {
+    const el = document.createElement('div'); el.className = 'mini'
+    el.innerHTML = `<svg viewBox="0 0 12 14"><path d="M1 1 L1 12 L4 9 L6.5 13.5 L8.3 12.6 L5.9 8.2 L10.5 8 Z"
+      fill="var(--c${crew})" stroke="#fff" stroke-width="1" stroke-linejoin="round"/></svg>
+      <span class="tag" style="background:var(--c${crew})"></span>`
+    el.querySelector('.tag').textContent = label
+    layer.appendChild(el)
+    return el
+  }
+  const place = (el, [px, py], ms) => { el.style.transitionDuration = ms + 'ms'; el.style.transform = `translate(${px}px, ${py}px)` }
+
+  // Une cellule créée par Claude (ou par vous) : on la met en file.
+  function work(crew, col, row, where) {
+    pending.push({ crew, x: col % COLS, y: row % ROWS, where })
+    if (pending.length > 400) pending.splice(0, pending.length - 400)
+    total++; perCrew[crew]++; lastWhere[crew] = where; lastAction = Date.now()
+    if (phase !== 'work') { phase = 'work'; unparkAll() }
+  }
+
+  // Lance un petit curseur depuis le coin de son équipe vers sa case.
+  function launch(job) {
+    flying++
+    const el = makeCursor(job.crew, CREWS[job.crew].label)
+    el.classList.toggle('flip', HOME[job.crew][0] >= COLS - 4)
+    const [hx, hy] = HOME[job.crew]
+    const from = pointOf(hx + (Math.random() - 0.5) * 3, hy + (Math.random() - 0.5) * 2)
+    const to = pointOf(job.x, job.y)
+    place(el, from, 0)
+    el.getBoundingClientRect()                       // fige le point de départ
+    const dist = Math.hypot(to[0] - from[0], to[1] - from[1])
+    const ms = Math.min(1400, 380 + dist * 2.2)
+    requestAnimationFrame(() => place(el, to, ms))
+    setTimeout(() => {
+      lit.set(`${job.x},${job.y}`, { crew: job.crew, at: Date.now() })
+      const cell = cells[job.y][job.x]
+      cell.classList.remove('pop'); void cell.offsetWidth; cell.classList.add('pop')
+      paintCell(job.x, job.y)
+      // Le dernier arrivé de l'équipe reste posé ; le précédent s'efface.
+      if (parked[job.crew]) fade(parked[job.crew])
+      parked[job.crew] = el; el.classList.add('parked')
+      el.classList.toggle('flip', job.x >= COLS - 4)
+      flying--
+    }, ms)
+  }
+  function fade(el) { el.classList.add('gone'); el.style.transitionDuration = '450ms'; setTimeout(() => el.remove(), 500) }
+  function unparkAll() { parked.forEach((el, i) => { if (el) el.querySelector('.tag').textContent = CREWS[i].label }) }
+
+  function paintCell(x, y) {
+    const l = lit.get(`${x},${y}`)
+    cells[y][x].style.backgroundColor = !l ? '' : Date.now() - l.at < FRESH_MS ? `var(--c${l.crew})` : `var(--f${l.crew})`
+  }
+
+  // Cadence : un nouveau curseur toutes les 70 ms tant qu'il reste des cellules.
+  setInterval(() => {
+    for (let i = 0; i < 2 && pending.length && flying < MAX_FLYING; i++) launch(pending.shift())
+  }, LAUNCH_EVERY)
+
+  setInterval(() => {
     const now = Date.now()
-    for (let i = 0; i < cursors.length; i++) {
-      const c = cursors[i]
-      c.busy = c.queue.length > 0
-      if (!c.busy) continue
-      const [tx, ty] = c.queue[0]
-      if (c.x !== tx) c.x += Math.sign(tx - c.x)
-      else if (c.y !== ty) c.y += Math.sign(ty - c.y)
-      if (c.x === tx && c.y === ty) { lit.set(`${tx},${ty}`, { crew: i, at: now }); c.queue.shift() }
-    }
-    if (phase === 'work' && now - lastAction > IDLE_DONE_MS && cursors.every(c => !c.queue.length)) {
+    for (const k of lit.keys()) { const [x, y] = k.split(',').map(Number); paintCell(x, y) }
+    if (phase === 'work' && now - lastAction > IDLE_DONE_MS && !pending.length && !flying) {
       phase = 'done'
+      parked.forEach(el => { if (el) el.querySelector('.tag').textContent = '✓ Terminé' })
     }
-    draw(now)
-  }
+    drawText()
+  }, 250)
 
-  function draw(now) {
-    const at = new Map(cursors.map((c, i) => [`${c.x},${c.y}`, i]))
-    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
-      const el = cells[y][x], k = `${x},${y}`, l = lit.get(k), who = at.get(k)
-      el.style.backgroundColor = !l ? '' : now - l.at < FRESH_MS ? `var(--c${l.crew})` : `var(--f${l.crew})`
-      let cur = el.firstChild
-      if (who === undefined) { if (cur) cur.remove(); continue }
-      if (!cur) { cur = document.createElement('div'); cur.className = 'cur'; el.appendChild(cur) }
-      cur.style.background = `var(--c${who})`
-      cur.textContent = phase === 'done' ? '✓' : CREWS[who].short
-      cur.classList.toggle('busy', cursors[who].busy)
-    }
+  function drawText() {
     $('status').textContent = phase === 'work' ? 'En cours' : phase === 'done' ? 'Terminé' : 'En attente'
     $('status').className = phase === 'done' ? 'done' : ''
-    $('count').textContent = `${actions} action${actions > 1 ? 's' : ''}`
-    cursors.forEach((c, i) => {
+    $('count').textContent = `${total} cellule${total > 1 ? 's' : ''}`
+    CREWS.forEach((_, i) => {
       const r = legendRows[i]
-      r.pos.textContent = colName(c.x) + (c.y + 1)
-      const busy = c.queue.length > 0
-      r.state.textContent = phase === 'done' ? 'Terminé'
-        : busy ? `${CREWS[i].job} · ${c.where}` : c.where ? c.where : phase === 'work' ? 'en attente' : '—'
-      r.state.className = 'state' + (phase === 'done' ? ' done' : busy ? ' busy' : '')
+      r.num.textContent = perCrew[i] ? String(perCrew[i]) : ''
+      const busy = phase === 'work' && now() - lastAction < 2500 && lastWhere[i]
+      r.state.textContent = phase === 'done' && perCrew[i] ? 'Terminé' : lastWhere[i] || '—'
+      r.state.className = 'state' + (phase === 'done' && perCrew[i] ? ' done' : busy ? ' busy' : '')
     })
+  }
+  const now = () => Date.now()
+
+  function resetAll() {
+    pending.length = 0; lit.clear(); total = 0; perCrew = [0, 0, 0, 0]; lastWhere = ['', '', '', '']
+    parked.forEach(el => el && el.remove()); parked = [null, null, null, null]; phase = 'idle'
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) paintCell(x, y)
+    drawText()
   }
 
   // ---- Thème clair / sombre ----
@@ -182,81 +237,81 @@
     document.documentElement.classList.toggle('dark', dark)
   }
 
-  // ---- Branchement sur Excel ----
-  // Classe une plage modifiée : formule, nombre/date, texte (ou effacement).
-  function classify(formulas, types) {
-    const n = [0, 0, 0]
-    for (let r = 0; r < formulas.length; r++) for (let c = 0; c < formulas[r].length; c++) {
-      const f = formulas[r][c], t = types[r][c]
-      if (typeof f === 'string' && f.startsWith('=')) n[0]++
-      else if (t === 'Double' || t === 'Boolean') n[1]++
-      else if (t === 'String') n[2]++
-    }
-    const max = Math.max(...n)
-    return max === 0 ? 1 : n.indexOf(max)
+  // ---- Lecture d'Excel ----
+  function crewOf(formula, type) {
+    if (typeof formula === 'string' && formula.startsWith('=')) return 0
+    if (type === 'String') return 2
+    return 1
   }
-
   function parseAddr(address) {
     const m = /^\$?([A-Z]+)\$?(\d+)/.exec(String(address).split('!').pop().split(':')[0])
     if (!m) return [0, 0]
     let col = 0; for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64)
     return [col - 1, parseInt(m[2], 10) - 1]
   }
+  const label = (sheet, c, r) => `${sheet}!${colName(c)}${r + 1}`
 
+  // Événement « modifié » : une cellule ou tout un bloc. On crée un curseur par cellule.
   async function onChanged(ev) {
-    const [col, row] = parseAddr(ev.address)
-    let crew = 1
+    const [c0, r0] = parseAddr(ev.address)
     try {
       await Excel.run(async ctx => {
         const ws = ctx.workbook.worksheets.getItem(ev.worksheetId)
-        let range = ws.getRange(ev.address)
-        range.load('cellCount'); ws.load('name'); await ctx.sync()
-        if (range.cellCount > 400) range = range.getCell(0, 0)
+        const range = ws.getRange(ev.address)
+        range.load('cellCount,rowCount,columnCount'); ws.load('name'); await ctx.sync()
+        if (range.cellCount > 2000) { work(1, c0, r0, label(ws.name, c0, r0)); return }
         range.load('formulas,valueTypes'); await ctx.sync()
-        crew = classify(range.formulas, range.valueTypes)
-        act(crew, col, row, `${ws.name}!${ev.address}`)
+        const jobs = []
+        range.formulas.forEach((line, r) => line.forEach((f, c) => {
+          const empty = f === '' || f === null
+          if (empty && range.cellCount > 1) return
+          jobs.push([crewOf(f, range.valueTypes[r][c]), c0 + c, r0 + r])
+        }))
+        for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r))
       })
     } catch (_) {
-      act(crew, col, row, ev.address)
+      work(1, c0, r0, ev.address)
     }
   }
 
-  function onFormat(ev) {
-    const [col, row] = parseAddr(ev.address)
-    act(3, col, row, ev.address)
+  async function onFormat(ev) {
+    const [c0, r0] = parseAddr(ev.address)
+    try {
+      await Excel.run(async ctx => {
+        const range = ctx.workbook.worksheets.getItem(ev.worksheetId).getRange(ev.address)
+        range.load('rowCount,columnCount'); await ctx.sync()
+        const rows = Math.min(range.rowCount, ROWS), cols = Math.min(range.columnCount, COLS)
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) work(3, c0 + c, r0 + r, ev.address)
+      })
+    } catch (_) { work(3, c0, r0, ev.address) }
   }
 
-  // Mode secours : si Excel refuse les événements, on compare la feuille active
-  // à intervalles réguliers et on signale les cellules qui ont changé.
-  const snapshots = new Map()   // nom de feuille -> Map("col,row" -> formule)
+  // Mode secours : comparaison régulière de la feuille active.
+  const snapshots = new Map()
   async function poll() {
     await Excel.run(async ctx => {
       const ws = ctx.workbook.worksheets.getActiveWorksheet()
       const used = ws.getUsedRangeOrNullObject(true)
       ws.load('name'); used.load('address,cellCount'); await ctx.sync()
-      const now = new Map()
+      const cur = new Map()
       if (!used.isNullObject && used.cellCount <= 20000) {
         used.load('formulas,valueTypes'); await ctx.sync()
         const [c0, r0] = parseAddr(used.address)
         used.formulas.forEach((line, r) => line.forEach((f, c) => {
-          if (f !== '' && f !== null) now.set(`${c0 + c},${r0 + r}`, [f, used.valueTypes[r][c]])
+          if (f !== '' && f !== null) cur.set(`${c0 + c},${r0 + r}`, [String(f), used.valueTypes[r][c]])
         }))
       }
       const before = snapshots.get(ws.name)
-      snapshots.set(ws.name, now)
+      snapshots.set(ws.name, cur)
       if (!before) return
-      let n = 0
-      for (const [k, v] of now) {
+      const jobs = []
+      for (const [k, v] of cur) {
         const b = before.get(k)
-        if (b && b[0] === v[0]) continue
-        const [col, row] = k.split(',').map(Number)
-        act(classify([[v[0]]], [[v[1]]]), col, row, `${ws.name}!${colName(col)}${row + 1}`)
-        if (++n >= 12) break
+        if (!b || b[0] !== v[0]) { const [c, r] = k.split(',').map(Number); jobs.push([crewOf(v[0], v[1]), c, r]) }
       }
-      for (const k of before.keys()) {
-        if (n >= 12) break
-        if (!now.has(k)) { const [col, row] = k.split(',').map(Number); act(1, col, row, `${ws.name}!${colName(col)}${row + 1}`); n++ }
-      }
+      for (const k of before.keys()) if (!cur.has(k)) { const [c, r] = k.split(',').map(Number); jobs.push([1, c, r]) }
+      jobs.sort((a, b) => a[2] - b[2] || a[1] - b[1])
+      for (const [crew, c, r] of jobs.slice(0, 300)) work(crew, c, r, label(ws.name, c, r))
     })
   }
 
@@ -277,41 +332,43 @@
       problems.push('ExcelApi 1.9 absent')
     }
     if (events) {
-      $('msg').textContent = 'Le volet suit les modifications du classeur, sans rien y écrire. « Terminé » s’affiche après 6 s sans modification.'
+      $('msg').textContent = 'Chaque cellule créée fait venir un petit curseur. Le volet n’écrit rien dans le classeur.'
     } else {
       try {
         await poll()
-        setInterval(() => poll().catch(() => {}), 1500)
-        $('msg').textContent = 'Mode secours : le volet vérifie la feuille active toutes les 1,5 s (les mises en forme ne sont pas détectées).'
+        setInterval(() => poll().catch(() => {}), 1200)
+        $('msg').textContent = 'Mode secours : la feuille active est vérifiée toutes les 1,2 s (mises en forme non détectées).'
       } catch (e) {
         problems.push('lecture : ' + e.message)
         $('msg').textContent = 'Le volet ne peut pas lire le classeur.'
       }
     }
-    if (problems.length) $('msg').textContent += ' Détail : ' + problems.join(' · ')
+    if (problems.length) $('msg').title = problems.join(' · ')
   }
 
-  // ---- Aperçu hors d'Excel ----
+  // ---- Aperçu hors d'Excel : Claude « construit » un petit tableau ----
   function startDemo() {
     applyTheme()
-    matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme)
     $('msg').textContent = 'Aperçu hors d’Excel : ouvrez ce volet depuis Excel pour suivre votre classeur.'
     const btn = $('demo'); btn.hidden = false
     btn.onclick = () => {
-      let n = 0
+      const steps = []
+      ;['Mois', 'Loyer', 'Courses', 'Transport', 'Loisirs', 'Total'].forEach((t, c) => steps.push([2, c, 0]))
+      for (let r = 1; r <= 12; r++) { steps.push([2, 0, r]); for (let c = 1; c <= 4; c++) steps.push([1, c, r]); steps.push([0, 5, r]) }
+      for (let c = 1; c <= 5; c++) steps.push([0, c, 13])
+      for (let c = 0; c <= 5; c++) steps.push([3, c, 0])
+      let i = 0
       const t = setInterval(() => {
-        const crew = Math.floor(Math.random() * 4)
-        const col = Math.floor(Math.random() * 20), row = Math.floor(Math.random() * 40)
-        act(crew, col, row, `Feuil1!${colName(col)}${row + 1}`)
-        if (++n >= 14) clearInterval(t)
-      }, 450)
+        for (let k = 0; k < 4 && i < steps.length; k++, i++) {
+          const [crew, c, r] = steps[i]; work(crew, c, r, `Feuil1!${colName(c)}${r + 1}`)
+        }
+        if (i >= steps.length) clearInterval(t)
+      }, 160)
     }
   }
 
-  $('reset').onclick = () => { resetState(); draw(Date.now()) }
-
-  resetState(); draw(Date.now())
-  setInterval(tick, TICK)
+  $('reset').onclick = resetAll
+  drawText()
 
   if (typeof Office !== 'undefined' && Office.onReady) {
     Office.onReady(info => {
